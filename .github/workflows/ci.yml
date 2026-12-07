@@ -1,0 +1,57 @@
+name: Playtest Integrity Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wwyj-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check playtest bundle integrity, inline JS syntax, and secrets
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, tempfile
+          from pathlib import Path
+
+          root = Path(".")
+          assert (root / ".nojekyll").is_file(), "Missing .nojekyll"
+          html = (root / "index.html").read_text(encoding="utf-8")
+          assert len(html) > 1024, "index.html unexpectedly small"
+          assert "<title>" in html.lower(), "Missing <title>"
+
+          for rx in [
+              r"/Users/stevengong",
+              r"AIzaSy[0-9A-Za-z_-]{33}",
+              r"(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,}",
+              r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----",
+          ]:
+              assert not re.search(rx, html), f"Forbidden pattern {rx} found"
+
+          scripts = re.findall(r"<script[^>]*>([\s\S]*?)</script>", html)
+          assert len(scripts) >= 1
+          for s in scripts:
+              with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+                  f.write(s)
+                  tmp = f.name
+              try:
+                  subprocess.run(["node", "--check", tmp], check=True)
+              finally:
+                  Path(tmp).unlink()
+          print(f"Verified {len(scripts)} inline script(s) and secret hygiene")
+          PY
